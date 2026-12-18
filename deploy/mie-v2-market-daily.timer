@@ -1,0 +1,11 @@
+[Unit]
+Description=MIE V2.0 - 시장 일별 지수/수급 수집 (평일 20:30 KST, 2026-12-18 신규 - 애프터마켓 종료 후, 22:00 밤 분석 전)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 20:30:00 Asia/Seoul
+# 놓친 실행은 따라잡는다 - 매번 최근 300영업일을 다시 받으므로 늦어도 손해가 없고, 장중이면 코드가 스스로 건너뛴다.
+Persistent=true
+Unit=mie-v2-market-daily.service
+
+[Install]
+WantedBy=timers.target

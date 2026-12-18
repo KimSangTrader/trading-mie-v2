@@ -383,6 +383,53 @@ class StockInvestorFlow(Base):
         return f"<StockInvestorFlow(ticker={self.ticker}, trade_date={self.trade_date})>"
 
 
+class MarketInvestorDaily(Base):
+    """시장(KOSPI/KOSDAQ)별 일별 지수 + 투자자/프로그램 순매수 (2026-12-18 신규)
+
+    market_intelligence/collectors/market_daily_collector.py가 KIS 시장별 투자자매매동향(일별,
+    FHPTJ04040000 - 지수 OHLC 포함)과 프로그램매매 종합현황(일별, FHPPG04600001)을 합쳐 저장한다.
+    (market, trade_date) 유일, 다시 받은 날짜는 값이 다르면 덮어쓴다. 단위(12/18 실응답 확인):
+    *_qty 천주, *_value 백만원. 기존 money_flow_data/market_data(비어 있음)는 시장 구분/거래일
+    컬럼이 없는 실시간 스냅샷 구조라 쓰지 않았다.
+    """
+    __tablename__ = "market_investor_daily"
+
+    id = Column(Integer, primary_key=True, index=True)
+    market = Column(String(10), nullable=False)       # 'KOSPI' | 'KOSDAQ'
+    trade_date = Column(String(8), nullable=False)    # 'YYYYMMDD'
+    index_open = Column(Numeric(12, 2))
+    index_high = Column(Numeric(12, 2))
+    index_low = Column(Numeric(12, 2))
+    index_close = Column(Numeric(12, 2))
+    index_change_pct = Column(Numeric(7, 2))
+    foreign_net_qty = Column(BigInteger)
+    foreign_net_value = Column(BigInteger)
+    individual_net_qty = Column(BigInteger)
+    individual_net_value = Column(BigInteger)
+    institution_net_qty = Column(BigInteger)
+    institution_net_value = Column(BigInteger)
+    financial_inv_net_value = Column(BigInteger)      # 금융투자
+    investment_trust_net_value = Column(BigInteger)   # 투신
+    pension_fund_net_value = Column(BigInteger)       # 연기금 등
+    insurance_net_value = Column(BigInteger)
+    bank_net_value = Column(BigInteger)
+    private_fund_net_value = Column(BigInteger)       # 사모
+    other_corp_net_value = Column(BigInteger)         # 기타법인
+    program_net_qty = Column(BigInteger)              # 프로그램 전체(차익+비차익)
+    program_net_value = Column(BigInteger)
+    program_arbitrage_net_value = Column(BigInteger)
+    program_non_arbitrage_net_value = Column(BigInteger)
+    collected_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        Index('idx_market_investor_daily_market_date', 'market', 'trade_date', unique=True),
+    )
+
+    def __repr__(self):
+        return f"<MarketInvestorDaily(market={self.market}, trade_date={self.trade_date}, close={self.index_close})>"
+
+
 class StockHierarchicalScore(Base):
     """계층형(시장→Sector→Theme→종목) 최종 순위 스냅샷 (Phase 5-16)
 
@@ -550,6 +597,7 @@ __all__ = [
     'StockHierarchicalScore',
     'TradePosition',
     'StockInvestorFlow',
+    'MarketInvestorDaily',
     'get_database_url',
     'create_session',
     'create_tables',

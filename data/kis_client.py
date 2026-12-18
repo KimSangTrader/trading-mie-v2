@@ -167,6 +167,15 @@ KIS API 클라이언트 (환경별 자동 선택)
   똑같이 실패 응답을 돌려준다(호출부 동작 변화 없음).
 - 【중요, 안전】place_order()(POST 주문)에는 절대 적용하지 않는다 - 서버가 주문을
   받고도 500/타임아웃을 낼 수 있어 재시도하면 중복 주문이 될 수 있다.
+【2026-12-18】시장 전체 수급/지수 일별 조회 2종 추가 (market_daily_collector 수집용)
+- get_market_investor_daily(): 시장별 투자자매매동향(일별), tr_id FHPTJ04040000.
+  get_program_trade_daily(): 프로그램매매 종합현황(일별), tr_id FHPPG04600001.
+  tr_id/URL/파라미터는 KIS 공식 GitHub 예제(examples_llm/domestic_stock/
+  inquire_investor_daily_by_market, comp_program_trade_daily)를 직접 확인해 옮겼고,
+  응답 필드명/단위는 12/18 실응답으로 확인했다:
+  * 시장별 투자자: 1회 300영업일(기준일부터 과거로), 지수 OHLC/등락률 포함, 수량 천주,
+    금액 백만원(외국인 금액/수량 = 평균 단가 수준으로 일관). 기준일을 옮겨 2020년까지 확인.
+  * 프로그램매매: 시작~종료일 구간, 금액 백만원. 3년 구간은 응답 시간초과 - 분기 단위로 나눠 조회.
 ================================================================================
 """
 import requests
@@ -834,6 +843,55 @@ class KISClient:
         except Exception as e:
             print(f"❌ 개별 종목 투자자 매매동향 조회 오류 ({stock_code}): {e}")
             return {}
+
+    def _quotation_rows(self, path: str, tr_id: str, params: Dict, label: str) -> Optional[List[Dict]]:
+        """시세 조회 공통 - output 리스트(실패면 None, 정상 빈 응답이면 [])."""
+        if not self.ensure_valid_token():
+            return None
+        headers = {
+            "authorization": f"Bearer {self.access_token}",
+            "appkey": self.api_key,
+            "appsecret": self.api_secret,
+            "tr_id": tr_id,
+            "custtype": "P",
+        }
+        try:
+            response = self._get_with_retry(f"{self.base_url}/uapi/domestic-stock/v1/quotations/{path}",
+                                            headers, params, label)
+        except requests.exceptions.RequestException as e:
+            print(f"   ❌ {label} 연결 실패: {e}")
+            return None
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        if data.get("rt_cd", "0") != "0":
+            print(f"   ❌ {label} API 오류: {data.get('msg_cd')} {data.get('msg1', '')}")
+            return None
+        return data.get("output") or []
+
+    def get_market_investor_daily(self, market: str, base_date: str) -> Optional[List[Dict]]:
+        """시장별 투자자매매동향(일별) 【2026-12-18】 - market: "KOSPI"|"KOSDAQ", base_date: YYYYMMDD.
+        base_date부터 과거로 최대 300영업일의 원본 행(최신 먼저)을 돌려준다. 실패면 None.
+        행에는 지수(bstp_nmix_*)와 투자자별 순매수(*_ntby_qty 천주, *_ntby_tr_pbmn 백만원)가 함께 있다."""
+        iscd, code = {"KOSPI": ("0001", "KSP"), "KOSDAQ": ("1001", "KSQ")}[market]
+        return self._quotation_rows("inquire-investor-daily-by-market", "FHPTJ04040000", {
+            "FID_COND_MRKT_DIV_CODE": "U",
+            "FID_INPUT_ISCD": iscd,
+            "FID_INPUT_DATE_1": base_date,
+            "FID_INPUT_ISCD_1": code,
+            "FID_INPUT_DATE_2": base_date,
+            "FID_INPUT_ISCD_2": iscd,
+        }, f"시장별 투자자({market} {base_date})")
+
+    def get_program_trade_daily(self, market: str, start_date: str, end_date: str) -> Optional[List[Dict]]:
+        """프로그램매매 종합현황(일별) 【2026-12-18】 - start~end 구간 원본 행(최신 먼저), 실패면 None.
+        구간이 길면(수년) 응답 시간초과가 나므로 호출부가 분기 단위로 나눠 부른다."""
+        return self._quotation_rows("comp-program-trade-daily", "FHPPG04600001", {
+            "FID_COND_MRKT_DIV_CODE": "J",
+            "FID_MRKT_CLS_CODE": {"KOSPI": "K", "KOSDAQ": "Q"}[market],
+            "FID_INPUT_DATE_1": start_date,
+            "FID_INPUT_DATE_2": end_date,
+        }, f"프로그램매매({market} {start_date}~{end_date})")
 
     # get_dividend_rates()는 여기 있었으나 제거됨 - 실측 결과 부적합한 API였음
     # (시장당 20종목까지만 반환하는 랭킹 API였고, 필드도 배당수익률이 아니라

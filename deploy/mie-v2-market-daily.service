@@ -1,0 +1,14 @@
+[Unit]
+Description=MIE V2.0 - 시장(KOSPI/KOSDAQ) 일별 지수 + 투자자/프로그램 순매수 수집 (market_investor_daily)
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/mie-v2
+ExecStart=/opt/mie-v2/venv/bin/python -m market_intelligence.collectors.market_daily_collector
+StandardOutput=append:/var/log/mie-v2/market_daily.log
+StandardError=append:/var/log/mie-v2/market_daily.log
+Environment="PATH=/opt/mie-v2/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+TimeoutStartSec=600
