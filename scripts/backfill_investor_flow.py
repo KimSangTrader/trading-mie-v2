@@ -16,6 +16,7 @@
   에는 시작하지 않고, 실행 중 그 시간대에 들어가면 스스로 멈춘다(다시 실행하면 이어서 받음).
   주말은 종일 허용. 시세 조회 전용이며 주문/잔고 API는 호출하지 않는다.
 - 생존 편향은 일봉과 같다(현재 종목만).
+- 종료 시(완료/중단/오류 모두) 텔레그램으로 결과를 보낸다 - 완료면 일봉과의 건수 대조 포함(사용자 요청).
 
 사용법:
     venv/bin/python scripts/backfill_investor_flow.py [--since 20230502] [--limit N] [--ignore-window]
@@ -72,7 +73,49 @@ def backfill_ticker(client, ticker, market, end, since, rate_limit_sec=RATE_LIMI
     return rows, calls, False
 
 
+def parity_report(session, since: str) -> str:
+    """일봉(since 이후)과 수급의 건수 대조 요약."""
+    from sqlalchemy import text
+    price, flow, matched, tickers = session.execute(text("""
+        with p as (select ticker, count(*) n from stock_price_history where trade_date >= :s group by ticker),
+             f as (select ticker, count(*) n from stock_investor_flow where trade_date >= :s group by ticker)
+        select (select sum(n) from p), (select sum(n) from f),
+               (select count(*) from p join f using (ticker) where f.n >= p.n), (select count(*) from p)
+    """), {"s": since}).one()
+    return (f"일봉 {int(price or 0):,}행 / 수급 {int(flow or 0):,}행, "
+            f"일봉 거래일 수 이상 채워진 종목 {matched:,}/{tickers:,}")
+
+
 def main():
+    import config.database  # noqa: F401  .env 로드 - 초반 오류 알림도 텔레그램 설정을 읽도록 먼저
+    from market_intelligence.utils.notifier import TelegramNotifier
+
+    started = time.monotonic()
+    notifier = None
+    try:
+        status, summary, notifier, session_factory, since = run()
+    except Exception as e:   # 예상 못 한 오류도 알린다
+        logger.exception("❌ 백필 오류")
+        notifier = notifier or TelegramNotifier()
+        notifier.send(f"[MIE] ❌ 종목별 수급 3년 백필 오류로 중단: {type(e).__name__}: {str(e)[:200]}\n"
+                      f"다시 실행하면 이어서 받습니다. 로그: /var/log/mie-v2/backfill_investor_flow.log")
+        raise
+    if status == "skip":
+        return
+    elapsed = (time.monotonic() - started) / 3600
+    session = session_factory()
+    try:
+        parity = parity_report(session, since)
+    except Exception as e:
+        parity = f"대조 실패({type(e).__name__})"
+    finally:
+        session.close()
+    head = "✅ 종목별 수급 3년 백필 완료" if status == "done" else "⚠️ 종목별 수급 3년 백필 중단(재실행하면 이어서 받음)"
+    notifier.send(f"[MIE] {head}\n{summary}\n{parity}\n소요 {elapsed:.1f}시간")
+
+
+def run():
+    """(status, 요약, notifier, SessionLocal, since). status: done | stopped | skip."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
     parser = argparse.ArgumentParser(description="종목별 투자자 순매수 장기 백필(재개 가능)")
     parser.add_argument("--since", default="20230502", help="이 날짜(YYYYMMDD)까지 거슬러 받는다(일봉 시작일)")
@@ -82,13 +125,17 @@ def main():
 
     if not args.ignore_window and in_blocked_window(datetime.now(KST)):
         logger.warning("⏭️  평일 08:20~23:50 KST에는 실행하지 않습니다(실전 앱키 공유) - 시간대 밖에서 다시 실행")
-        return
+        return "skip", "", None, None, args.since
 
     from sqlalchemy import func
-    from config.database import SessionLocal
+    from config.database import SessionLocal   # .env 로드(텔레그램 설정 포함)
     from data.kis_client import KISClient
     from db.models import StockInvestorFlow, StockPriceHistory
     from market_intelligence.collectors.investor_flow_pipeline import save_investor_flow
+    from market_intelligence.utils.notifier import TelegramNotifier
+
+    notifier = TelegramNotifier()
+    status, summary = "done", ""
 
     session = SessionLocal()
     with contextlib.redirect_stdout(io.StringIO()):
@@ -107,14 +154,16 @@ def main():
             token_ok = client.ensure_valid_token()
         if not token_ok:
             logger.error("❌ KIS 토큰 발급 실패(1분당 1회 제한일 수 있음) - 1분 뒤 다시 실행")
-            return
+            return "stopped", "KIS 토큰 발급 실패(1분당 1회 제한일 수 있음)", notifier, SessionLocal, args.since
         today = datetime.now(KST).strftime("%Y%m%d")
         logger.info(f"▶ 백필 시작: {len(universe)}종목, since {args.since}")
-        total_rows = total_calls = processed = skipped = consecutive_fail = 0
+        total_rows = total_calls = processed = skipped = consecutive_fail = failed_tickers = 0
         started = time.monotonic()
         for i, (ticker, market, first_price_date) in enumerate(universe, 1):
             if not args.ignore_window and in_blocked_window(datetime.now(KST)):
                 logger.warning(f"⏸️  금지 시간대 진입 - {i - 1}종목에서 멈춤(다시 실행하면 이어서 받음)")
+                status = "stopped"
+                summary = f"평일 금지 시간대 진입으로 {i - 1}/{len(universe)}종목에서 멈춤. "
                 break
             since = max(args.since, first_price_date)
             oldest_done = done_until.get(ticker)
@@ -124,17 +173,22 @@ def main():
             end = _shift(oldest_done, -1) if oldest_done else today
             rows, calls, failed = backfill_ticker(client, ticker, market, end, since)
             total_calls += calls
+            failed_tickers += int(failed)
             if rows:
                 total_rows += save_investor_flow(session, rows)["rows_saved"]
             consecutive_fail = consecutive_fail + 1 if failed and not rows else 0
             if consecutive_fail >= MAX_CONSECUTIVE_FAIL:
                 logger.error(f"❌ {consecutive_fail}종목 연속 조회 실패 - API 이상으로 보고 중단(재실행하면 이어서 받음)")
-                return
+                return ("stopped", f"{consecutive_fail}종목 연속 조회 실패로 {i}/{len(universe)}종목에서 중단. "
+                        f"신규 {total_rows:,}행, 호출 {total_calls:,}회", notifier, SessionLocal, args.since)
             processed += 1
             if i % 50 == 0 or i == len(universe):
                 elapsed = time.monotonic() - started
                 logger.info(f"  {i}/{len(universe)}종목 - 신규 {total_rows:,}행, 호출 {total_calls:,}회, {elapsed/60:.1f}분")
         logger.info(f"✅ 백필 종료: 처리 {processed}종목, 이미 완료 {skipped}종목, 신규 {total_rows:,}행, 호출 {total_calls:,}회")
+        summary += (f"처리 {processed:,}종목(이미 완료 {skipped:,}), 신규 {total_rows:,}행, 호출 {total_calls:,}회, "
+                    f"조회 실패로 덜 채운 종목 {failed_tickers:,}(재실행하면 이어서 받음)")
+        return status, summary, notifier, SessionLocal, args.since
     finally:
         session.close()
 
