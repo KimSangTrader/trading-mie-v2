@@ -618,7 +618,8 @@ class KISClient:
             print(f"❌ 현재가 조회 오류({stock_code}): {e}")
             return {}
 
-    def get_stock_daily_chart(self, stock_code: str, days: int = 60) -> Dict:
+    def get_stock_daily_chart(self, stock_code: str, days: int = 60,
+                              start_date: Optional[str] = None, end_date: Optional[str] = None) -> Dict:
         """
         개별 종목 일봉(OHLCV) 조회 - TechnicalAnalyzer 실데이터 연동용
         【2026-08-22 신규, Phase 5-11】
@@ -664,8 +665,12 @@ class KISClient:
 
             # days*1.6일 전부터 오늘까지 - 주말/공휴일 제외하고 실거래일 기준
             # days개를 확보하기 위한 여유(get_daily_price와 동일한 관례)
-            end_date = datetime.now().strftime("%Y%m%d")
-            start_date = (datetime.now() - timedelta(days=int(days * 1.6))).strftime("%Y%m%d")
+            # 【2026-10-31】start_date/end_date(YYYYMMDD)를 주면 그 구간을 그대로 요청한다 - 응답이 최대
+            # 100건이라 과거 수년치 백필(scripts/backfill_price_history.py)은 구간을 나눠 여러 번 호출한다.
+            if end_date is None:
+                end_date = datetime.now().strftime("%Y%m%d")
+            if start_date is None:
+                start_date = (datetime.now() - timedelta(days=int(days * 1.6))).strftime("%Y%m%d")
 
             params = {
                 "FID_COND_MRKT_DIV_CODE": "J",  # 【중요】J: 주식 (지수의 "U"와 다름)
