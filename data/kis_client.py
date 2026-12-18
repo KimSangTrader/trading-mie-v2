@@ -176,6 +176,11 @@ KIS API 클라이언트 (환경별 자동 선택)
   * 시장별 투자자: 1회 300영업일(기준일부터 과거로), 지수 OHLC/등락률 포함, 수량 천주,
     금액 백만원(외국인 금액/수량 = 평균 단가 수준으로 일관). 기준일을 옮겨 2020년까지 확인.
   * 프로그램매매: 시작~종료일 구간, 금액 백만원. 3년 구간은 응답 시간초과 - 분기 단위로 나눠 조회.
+- get_investor_trade_daily(): 종목별 투자자매매동향(일별), tr_id FHPTJ04160001(공식 예제
+  investor_trade_by_stock_daily로 확인). get_investor_trend()와 달리 기준일을 줄 수 있어 과거 이력
+  백필용. 실응답(12/18): 1회 기준일부터 과거 30거래일(output2), 2022년까지 조회 확인, 수량 주식 수,
+  금액 백만원 - 12/18 005930 외국인 -450,258주/-79,495백만원이 get_investor_trend()와 일치.
+  반환 형식은 get_investor_trend()와 같게(열 단위 리스트) + 기관 세부/기타법인 금액 열.
 ================================================================================
 """
 import requests
@@ -892,6 +897,72 @@ class KISClient:
             "FID_INPUT_DATE_1": start_date,
             "FID_INPUT_DATE_2": end_date,
         }, f"프로그램매매({market} {start_date}~{end_date})")
+
+    _INVESTOR_DAILY_FIELDS = {
+        "foreign_net_qty": "frgn_ntby_qty",
+        "institution_net_qty": "orgn_ntby_qty",
+        "individual_net_qty": "prsn_ntby_qty",
+        "foreign_net_value": "frgn_ntby_tr_pbmn",
+        "institution_net_value": "orgn_ntby_tr_pbmn",
+        "individual_net_value": "prsn_ntby_tr_pbmn",
+        "financial_inv_net_value": "scrt_ntby_tr_pbmn",
+        "investment_trust_net_value": "ivtr_ntby_tr_pbmn",
+        "pension_fund_net_value": "fund_ntby_tr_pbmn",
+        "private_fund_net_value": "pe_fund_ntby_tr_pbmn",
+        "insurance_net_value": "insu_ntby_tr_pbmn",
+        "bank_net_value": "bank_ntby_tr_pbmn",
+        "other_corp_net_value": "etc_corp_ntby_tr_pbmn",
+    }
+
+    def get_investor_trade_daily(self, stock_code: str, base_date: str) -> Optional[Dict]:
+        """종목별 투자자매매동향(일별) 【2026-12-18】 - base_date(YYYYMMDD)부터 과거 30거래일.
+        get_investor_trend()와 같은 열 단위 dict(dates 오름차순)를 돌려준다. 조회 실패면 None,
+        데이터가 없으면(상장 전 등) dates가 빈 dict."""
+        if not self.ensure_valid_token():
+            return None
+        headers = {
+            "authorization": f"Bearer {self.access_token}",
+            "appkey": self.api_key,
+            "appsecret": self.api_secret,
+            "tr_id": "FHPTJ04160001",
+            "custtype": "P",
+        }
+        params = {
+            "FID_COND_MRKT_DIV_CODE": "J",
+            "FID_INPUT_ISCD": stock_code,
+            "FID_INPUT_DATE_1": base_date,
+            "FID_ORG_ADJ_PRC": "",
+            "FID_ETC_CLS_CODE": "",
+        }
+        label = f"종목별 투자자 일별({stock_code} {base_date})"
+        try:
+            response = self._get_with_retry(
+                f"{self.base_url}/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily",
+                headers, params, label)
+        except requests.exceptions.RequestException as e:
+            print(f"   ❌ {label} 연결 실패: {e}")
+            return None
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        if data.get("rt_cd", "0") != "0":
+            print(f"   ❌ {label} API 오류: {data.get('msg_cd')} {data.get('msg1', '')}")
+            return None
+
+        def _int_or_none(raw):
+            if raw in (None, ""):
+                return None
+            try:
+                return int(float(raw))
+            except (TypeError, ValueError):
+                return None
+
+        rows = sorted((r for r in (data.get("output2") or []) if r.get("stck_bsop_date")),
+                      key=lambda r: r["stck_bsop_date"])
+        result = {"symbol": stock_code, "dates": [r["stck_bsop_date"] for r in rows]}
+        for col, key in self._INVESTOR_DAILY_FIELDS.items():
+            result[col] = [_int_or_none(r.get(key)) for r in rows]
+        return result
 
     # get_dividend_rates()는 여기 있었으나 제거됨 - 실측 결과 부적합한 API였음
     # (시장당 20종목까지만 반환하는 랭킹 API였고, 필드도 배당수익률이 아니라

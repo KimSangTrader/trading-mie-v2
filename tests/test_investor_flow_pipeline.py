@@ -102,3 +102,56 @@ class TestAnalyzeStockWiring:
                            supply_demand_sink={}, investor_rows_sink=sink)
         assert client.calls == {"chart": 1, "investor": 1}
         assert len(sink) == 1 and sink[0]["ticker"] == "005930" and sink[0]["foreign_net_qty"] == 5
+
+
+class TestBackfillInvestorFlow:
+    """scripts/backfill_investor_flow.py - 과거 방향 30거래일 페이지, 상장 전 멈춤, 실패 표시, 금지 시간대."""
+
+    @staticmethod
+    def _module():
+        import importlib.util, os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "backfill_investor_flow.py")
+        spec = importlib.util.spec_from_file_location("backfill_investor_flow", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    class FakeClient:
+        def __init__(self, days, page=3, fail_on=None):
+            self.days, self.page, self.fail_on, self.calls = sorted(days, reverse=True), page, fail_on, []
+
+        def get_investor_trade_daily(self, code, base_date):
+            self.calls.append(base_date)
+            if base_date == self.fail_on:
+                return None
+            picked = sorted(d for d in self.days if d <= base_date)[-self.page:]
+            return _trend(picked, [1] * len(picked)) if picked else {"symbol": code, "dates": []}
+
+    def test_pages_back_until_listing(self):
+        mod = self._module()
+        days = ["20230601", "20230602", "20230605", "20230607", "20230608"]
+        client = self.FakeClient(days, page=2)
+        rows, calls, failed = mod.backfill_ticker(client, "005930", "KOSPI", "20230608", "20230502", rate_limit_sec=0)
+        assert sorted(r["trade_date"] for r in rows) == days and not failed
+        assert client.calls == ["20230608", "20230606", "20230601", "20230531"]   # 마지막 호출이 빈 응답(상장 전)
+
+    def test_stops_at_since(self):
+        mod = self._module()
+        client = self.FakeClient(["20230501", "20230502", "20230503"], page=5)
+        rows, _, _ = mod.backfill_ticker(client, "005930", "KOSPI", "20230503", "20230502", rate_limit_sec=0)
+        assert sorted(r["trade_date"] for r in rows) == ["20230502", "20230503"]
+
+    def test_failure_is_reported(self):
+        mod = self._module()
+        client = self.FakeClient(["20230601", "20230602"], page=1, fail_on="20230601")
+        rows, calls, failed = mod.backfill_ticker(client, "005930", "KOSPI", "20230602", "20230502", rate_limit_sec=0)
+        assert failed and [r["trade_date"] for r in rows] == ["20230602"]
+
+    def test_blocked_window(self):
+        from datetime import datetime
+        mod = self._module()
+        assert mod.in_blocked_window(datetime(2026, 12, 18, 9, 0, tzinfo=mod.KST))        # 금 장중
+        assert mod.in_blocked_window(datetime(2026, 12, 18, 22, 30, tzinfo=mod.KST))      # 금 밤 분석
+        assert not mod.in_blocked_window(datetime(2026, 12, 18, 23, 55, tzinfo=mod.KST))
+        assert not mod.in_blocked_window(datetime(2026, 12, 21, 7, 0, tzinfo=mod.KST))    # 월 새벽
+        assert not mod.in_blocked_window(datetime(2026, 12, 19, 14, 0, tzinfo=mod.KST))   # 토요일

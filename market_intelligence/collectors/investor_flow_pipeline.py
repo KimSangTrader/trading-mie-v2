@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 VALUE_FIELDS = (
     "foreign_net_qty", "institution_net_qty", "individual_net_qty",
     "foreign_net_value", "institution_net_value", "individual_net_value",
+    # 【2026-12-18】일별 API(get_investor_trade_daily) 전용 - 밤 분석 응답엔 없어 None으로 둔다
+    "financial_inv_net_value", "investment_trust_net_value", "pension_fund_net_value",
+    "private_fund_net_value", "insurance_net_value", "bank_net_value", "other_corp_net_value",
 )
 
 

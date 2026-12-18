@@ -371,6 +371,14 @@ class StockInvestorFlow(Base):
     foreign_net_value = Column(BigInteger)
     institution_net_value = Column(BigInteger)
     individual_net_value = Column(BigInteger)
+    # 【2026-12-18】기관 세부 + 기타법인(백만원) - 일별 API(FHPTJ04160001) 백필에만 있다(밤 분석 경로는 비움)
+    financial_inv_net_value = Column(BigInteger)      # 금융투자
+    investment_trust_net_value = Column(BigInteger)   # 투신
+    pension_fund_net_value = Column(BigInteger)       # 연기금 등
+    private_fund_net_value = Column(BigInteger)       # 사모
+    insurance_net_value = Column(BigInteger)
+    bank_net_value = Column(BigInteger)
+    other_corp_net_value = Column(BigInteger)         # 기타법인
     collected_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
