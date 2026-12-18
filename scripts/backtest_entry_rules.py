@@ -20,11 +20,24 @@
   * 청산(랭킹붕괴/부분익절/10일저가)·피라미딩: 종가 기준 1회.
   * 비용: 매수 0.015%, 매도 0.015%+거래세 0.20%.
 
+【2026-12-18】상대 기준(그날 상위 X%) 변형 추가
+- 배경: 실전 10/28~12/17 37거래일 동안 final>=75 & sector>=65 & theme>=60을 동시에 만족한
+  종목이 전 종목 기준 0건 - 10/26 이후 sector 점수 99분위가 65 미만. 절대 기준이 점수
+  분포 이동을 못 따라가므로 사용자가 상대 기준 백테스트를 지시.
+- 결과를 보기 전에 고정한 변형(--scenarios relative):
+    기준선: 현재 규칙.
+    R1: final>=75 유지, sector/theme는 그 배치 전 종목 중 백분위 >= 80(상위 20%), 테마 없음=차단.
+    R2: R1 + 테마 없음=섹터만(skip_theme_check_if_unmapped=True).
+  백분위는 진입 판정과 피라미딩에만 쓰고, 청산(랭킹붕괴의 sector/theme 기준)은 원점수 그대로 둔다.
+- --cash(기본 1,000만원 유지 - 10/20 결과와 비교용), --split(그 날짜 전/후 청산 거래로 PF 분리).
+
 사용법:
     venv/bin/python scripts/backtest_entry_rules.py [--start 2026-09-09] [--end 2026-10-19] [--trades]
+        [--scenarios legacy|relative] [--cash 4780000] [--split 20261028]
 ================================================================================
 """
 import argparse
+from bisect import bisect_right
 import logging
 import os
 import sys
@@ -54,6 +67,27 @@ SCENARIOS = [
     ("B: 섹터60, 테마없음=차단", dict(min_sector_score=60.0, skip_theme_check_if_unmapped=False)),
     ("A+B: 섹터60, 테마없음=섹터만", dict(min_sector_score=60.0, skip_theme_check_if_unmapped=True)),
 ]
+# 상대 기준: "relative": True면 sector/theme 자리에 배치 내 백분위(0~100)를 넣고 기준을 80(상위 20%)으로 본다.
+RELATIVE_SCENARIOS = [
+    ("기준선 (현재 규칙)", dict(min_sector_score=65.0, skip_theme_check_if_unmapped=False)),
+    ("R1: 섹터·테마 상위20%, 테마없음=차단", dict(relative=True, min_sector_score=80.0, min_theme_score=80.0,
+                                         skip_theme_check_if_unmapped=False)),
+    ("R2: 섹터·테마 상위20%, 테마없음=섹터만", dict(relative=True, min_sector_score=80.0, min_theme_score=80.0,
+                                          skip_theme_check_if_unmapped=True)),
+]
+
+
+def _add_percentiles(batch):
+    """배치 내 백분위(0~100, 값이 있는 종목끼리) - sector_pct/theme_pct."""
+    for key in ("sector_score", "theme_score"):
+        vals = sorted(r[key] for r in batch.values() if r[key] is not None)
+        n = len(vals)
+        for r in batch.values():
+            v = r[key]
+            if v is None or not n:
+                r[key.replace("score", "pct")] = None
+            else:
+                r[key.replace("score", "pct")] = bisect_right(vals, v) / n * 100.0
 
 
 def _f(v):
@@ -89,6 +123,7 @@ def load_data(start: str, end: str):
                     "sector_score": _f(r.sector_score), "theme_score": _f(r.theme_score),
                     "final_score": _f(r.final_score), "overall_rank": r.overall_rank,
                 } for r in rows}
+                _add_percentiles(cache[ts])
             batches[d] = cache[ts]
 
         tickers = set()
@@ -108,14 +143,15 @@ def load_data(start: str, end: str):
 
 
 class Backtest:
-    def __init__(self, config, days, batches, prices):
+    def __init__(self, config, days, batches, prices, relative=False, initial_cash=INITIAL_CASH):
         self.config, self.exit_config = config, DEFAULT_EXIT_CONFIG
+        self.relative, self.initial_cash = relative, initial_cash
         self.days, self.batches, self.prices = days, batches, prices
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         TradePosition.__table__.create(engine)
         TradingHistory.__table__.create(engine)
         self.session = sessionmaker(bind=engine)()
-        self.cash = INITIAL_CASH
+        self.cash = initial_cash
         self.fills = []  # (date, ticker, side, qty, price, reason)
         self.equity = []
         self._last_hist_id = 0
@@ -185,7 +221,10 @@ class Backtest:
             daily = self._daily(r["ticker"], day)
             if not bar or not daily["previous_close"]:
                 continue
-            candidates.append(dict(r, previous_close=daily["previous_close"], current_price=bar[price_idx], atr20=daily["atr20"]))
+            c = dict(r, previous_close=daily["previous_close"], current_price=bar[price_idx], atr20=daily["atr20"])
+            if self.relative:
+                c.update(sector_score=r["sector_pct"], theme_score=r["theme_pct"])
+            candidates.append(c)
         if not candidates or len(self._open_positions()) >= self.config.max_positions:
             return set()
         before = {p.ticker for p in self._open_positions()}
@@ -213,6 +252,10 @@ class Backtest:
         pipeline.run_exit_pipeline(self.session, None, market, self.config, self.exit_config, dry_run=True)
         self._sync_fills(day)
         closed_today |= {t for t in market if t not in {p.ticker for p in self._open_positions()}}
+        if self.relative:   # 피라미딩만 백분위 기준(청산은 위에서 원점수로 끝남)
+            for t, m in market.items():
+                r = batch.get(t, {})
+                m.update(sector_score=r.get("sector_pct"), theme_score=r.get("theme_pct"))
         pipeline.run_pyramiding_pipeline(self.session, None, market, self.config, dry_run=True)
         self._sync_fills(day)
 
@@ -262,7 +305,7 @@ class Backtest:
 
     def summary(self):
         eq = [e for _, e, _ in self.equity]
-        peak, mdd = INITIAL_CASH, 0.0
+        peak, mdd = self.initial_cash, 0.0
         for e in eq:
             peak = max(peak, e)
             mdd = min(mdd, (e - peak) / peak * 100)
@@ -272,7 +315,7 @@ class Backtest:
         gross_win = sum(t["pnl"] for t in trips if t["pnl"] > 0)
         gross_loss = -sum(t["pnl"] for t in trips if t["pnl"] < 0)
         return {
-            "final": eq[-1], "ret_pct": (eq[-1] / INITIAL_CASH - 1) * 100, "mdd_pct": mdd,
+            "final": eq[-1], "ret_pct": (eq[-1] / self.initial_cash - 1) * 100, "mdd_pct": mdd,
             "trades": len(trips), "closed": len(closed), "win_rate": len(wins) / len(closed) * 100 if closed else None,
             "profit_factor": gross_win / gross_loss if gross_loss else None,
             "avg_positions": sum(n for _, _, n in self.equity) / len(self.equity),
@@ -286,23 +329,35 @@ def main():
     parser.add_argument("--start", default="2026-09-09")
     parser.add_argument("--end", default="2026-10-19")
     parser.add_argument("--trades", action="store_true", help="시나리오별 매매 내역 출력")
+    parser.add_argument("--scenarios", choices=["legacy", "relative"], default="legacy")
+    parser.add_argument("--cash", type=float, default=INITIAL_CASH)
+    parser.add_argument("--split", help="이 날짜(YYYYMMDD) 전/후 청산 거래로 PF를 나눠 출력")
     args = parser.parse_args()
     logging.disable(logging.INFO)
 
     days, batches, prices = load_data(args.start, args.end)
-    print(f"기간: {days[0]} ~ {days[-1]} ({len(days)}거래일), 시작자금 {INITIAL_CASH:,.0f}원, "
+    print(f"기간: {days[0]} ~ {days[-1]} ({len(days)}거래일), 시작자금 {args.cash:,.0f}원, "
           f"KOSPI/KOSDAQ 일봉 근사(상단 docstring 한계 참고)\n")
     header = f"{'시나리오':<30} {'최종자산':>12} {'수익률':>8} {'MDD':>7} {'거래':>4} {'청산':>4} {'승률':>6} {'PF':>5} {'평균보유':>6} {'보유일':>5}"
     print(header)
     print("-" * len(header.encode("euc-kr", "ignore")))
     results = []
-    for name, overrides in SCENARIOS:
-        s = Backtest(replace(DEFAULT_CONFIG, **overrides), days, batches, prices).run().summary()
+    for name, overrides in (RELATIVE_SCENARIOS if args.scenarios == "relative" else SCENARIOS):
+        overrides = dict(overrides)
+        relative = overrides.pop("relative", False)
+        s = Backtest(replace(DEFAULT_CONFIG, **overrides), days, batches, prices, relative=relative,
+                     initial_cash=args.cash).run().summary()
         results.append((name, s))
         wr = f"{s['win_rate']:.0f}%" if s["win_rate"] is not None else "-"
         pf = f"{s['profit_factor']:.2f}" if s["profit_factor"] is not None else "-"
         print(f"{name:<30} {s['final']:>12,.0f} {s['ret_pct']:>+7.2f}% {s['mdd_pct']:>6.2f}% {s['trades']:>4} "
               f"{s['closed']:>4} {wr:>6} {pf:>5} {s['avg_positions']:>6.1f} {s['invested_days']:>5}")
+        if args.split:
+            for label, part in (("전", [t for t in s["trips"] if t["exit_day"] < args.split]),
+                                ("후", [t for t in s["trips"] if t["exit_day"] >= args.split])):
+                gw = sum(t["pnl"] for t in part if t["pnl"] > 0)
+                gl = -sum(t["pnl"] for t in part if t["pnl"] < 0)
+                print(f"    {args.split} {label}: 거래 {len(part)}, 손익 {gw - gl:+,.0f}원, PF {gw / gl if gl else float('nan'):.2f}")
     if args.trades:
         for name, s in results:
             print(f"\n== {name}")

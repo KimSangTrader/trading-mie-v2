@@ -233,6 +233,13 @@ Valuation)를 등록하고, market_data 대부분(섹터/수급/테마/뉴스/�
   채워지는지 (4) python main.py(시험)로 Step 8 밸류에이션 컴포넌트가 여전히 정상
   범위인지.
 
+【2026-12-18】종목별 투자자 순매수 원본 저장(stock_investor_flow, 신규 테이블)
+- 배경: Step 6에서 수급 점수용으로 받던 get_investor_trend() 응답을 버리고 있었다. 이 API는 최근
+  영업일분만 주므로 지금부터 쌓지 않으면 수급의 예측력을 검증할 이력이 생기지 않는다(사용자 승인).
+- 변경: analyze_stock()에 investor_rows_sink 추가(API 호출 추가 없음), Step 6-1 일봉 저장 직후
+  market_intelligence/collectors/investor_flow_pipeline.save_investor_flow()로 저장. 저장이 실패해도
+  계층형 순위 계산은 계속 진행한다(일봉 저장 실패 처리와 같음).
+
 【2026-10-30】일봉 저장 시 지난 거래일 공식 종가로 갱신 + 당일 행 보호
 - 배경: 9/14 KRX 애프터마켓(16:00~20:00 실시간) 도입 후 KIS 일봉 API의 "당일" 행은 20:00 마지막
   체결가/애프터마켓 포함 거래량이고, 다음날부터 공식 종가로 고쳐진다. 22:00에 처음 저장된 임시
@@ -308,6 +315,7 @@ from data.krx_calendar import is_krx_trading_day
 # run_hierarchical_ranking_pipeline() 안에서 전체 종목 단위로 한 번만 실행된다.
 from data.price_history_collector import chart_to_price_rows
 from market_intelligence.collectors.price_history_pipeline import run_full_price_history_pipeline
+from market_intelligence.collectors.investor_flow_pipeline import investor_trend_to_rows, save_investor_flow
 from market_intelligence.collectors.hierarchical_ranking_pipeline import run_hierarchical_ranking_pipeline
 from market_intelligence.hierarchical_ranker import compute_market_regime_score
 from market_intelligence.supply_demand import compute_supply_demand_score
@@ -562,7 +570,8 @@ def analyze_stock(manager: IntelligenceManager, shared_data: Dict[str, Any],
                    stock_row: Dict[str, Any],
                    kis_client: Optional[KISClient] = None,
                    price_rows_sink: Optional[List[Dict[str, Any]]] = None,
-                   supply_demand_sink: Optional[Dict[str, float]] = None) -> Optional[Dict[str, Any]]:
+                   supply_demand_sink: Optional[Dict[str, float]] = None,
+                   investor_rows_sink: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     """시장 공통 데이터(shared_data)에 종목별 밸류에이션 실데이터(stock_row)를 덮어씌워
     4개 분석기를 한 번 실행한다(개수는 Phase 5-17에서 7→5, Phase 5-20에서 5→4로
     줄었다 - setup_manager_and_client() 참고). 실패해도 전체 루프를 막지 않도록
@@ -618,6 +627,8 @@ def analyze_stock(manager: IntelligenceManager, shared_data: Dict[str, Any],
         if supply_demand_sink is not None:
             investor_trend = kis_client.get_investor_trend(symbol)
             supply_demand_score = compute_supply_demand_score(investor_trend, symbol_price_rows)
+            if investor_rows_sink is not None:   # 【2026-12-18】원본도 저장용으로 누적(호출 추가 없음)
+                investor_rows_sink.extend(investor_trend_to_rows(symbol, stock_row.get("market"), investor_trend))
             if supply_demand_score is not None:
                 supply_demand_sink[symbol] = supply_demand_score
             time.sleep(_TECHNICAL_FETCH_RATE_LIMIT_SEC)
@@ -798,10 +809,12 @@ def run_analysis_cycle(manager: IntelligenceManager, analyzers: List[Any],
     # 【2026-08-24 추가, Phase 5-18】{symbol: 수급 0~100점수} - Step 6-2에서
     # valuation_by_ticker에 병합해 StockAnalyzer의 supply_demand_score로 흘려보낸다.
     supply_demand_scores: Dict[str, float] = {}
+    investor_rows: List[Dict[str, Any]] = []   # 【2026-12-18】stock_investor_flow 저장용
     for idx, stock_row in enumerate(stock_rows, start=1):
         result = analyze_stock(
             manager, shared_data, stock_row, kis_client,
             price_rows_sink=price_rows, supply_demand_sink=supply_demand_scores,
+            investor_rows_sink=investor_rows,
         )
         if result is not None:
             results.append(result)
@@ -840,6 +853,21 @@ def run_analysis_cycle(manager: IntelligenceManager, analyzers: List[Any],
             "⚠️  수집된 일봉 데이터가 없어 히스토리 저장을 건너뜁니다 "
             "(kis_client 없음 또는 전 종목 조회 실패)"
         )
+
+    # 【2026-12-18】종목별 투자자 순매수 원본 저장 - 실패해도 순위 계산은 계속
+    if investor_rows:
+        if_session = SessionLocal()
+        try:
+            if_result = save_investor_flow(if_session, investor_rows)
+            logger.info(
+                f"✅ 투자자 순매수 저장: {if_result['rows_fetched']}행 중 신규 {if_result['rows_saved']}행, "
+                f"갱신 {if_result['rows_updated']}행"
+            )
+        except Exception as e:
+            if_session.rollback()
+            logger.error(f"⚠️  투자자 순매수 저장 실패(계층형 순위는 계속 진행) - {e}")
+        finally:
+            if_session.close()
 
     logger.info("\n【Step 6-2】계층형 순위(시장→Sector→Theme→종목) 계산 중...")
     market_regime_scores = {

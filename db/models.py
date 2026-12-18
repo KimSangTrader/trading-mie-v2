@@ -348,6 +348,41 @@ class StockPriceHistory(Base):
         return f"<StockPriceHistory(ticker={self.ticker}, trade_date={self.trade_date}, close={self.close})>"
 
 
+class StockInvestorFlow(Base):
+    """종목별 투자자(외국인/기관/개인) 일별 순매수 (2026-12-18 신규)
+
+    밤 분석(main.py analyze_stock)이 수급 점수 계산용으로 이미 받고 있던 KIS
+    '주식현재가 투자자'(FHKST01010900) 응답을 버리지 않고 쌓는다 - API 호출은 늘지 않는다.
+    이 API는 날짜를 지정할 수 없고 최근 영업일분만 돌려주므로 과거 이력은 저장을 시작한
+    날부터만 생긴다. stock_price_history와 같은 (ticker, trade_date) 유일 패턴이며, 다시
+    받은 같은 날짜 행은 값이 다르면 덮어쓴다(나중 값이 확정치에 더 가깝다).
+    *_net_value(거래대금)는 KIS 원본 값 그대로이며 단위는 백만원(12/18 실응답 005930으로 확인:
+    금액 = 수량 x 종가 / 1e6). *_net_qty는 주식 수. 한 번 조회에 최근 30영업일분이 온다.
+    """
+    __tablename__ = "stock_investor_flow"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ticker = Column(String(10), nullable=False)
+    market = Column(String(10))
+    trade_date = Column(String(8), nullable=False)  # 'YYYYMMDD'
+    foreign_net_qty = Column(BigInteger)
+    institution_net_qty = Column(BigInteger)
+    individual_net_qty = Column(BigInteger)
+    foreign_net_value = Column(BigInteger)
+    institution_net_value = Column(BigInteger)
+    individual_net_value = Column(BigInteger)
+    collected_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        Index('idx_stock_investor_flow_ticker_date', 'ticker', 'trade_date', unique=True),
+        Index('idx_stock_investor_flow_trade_date', 'trade_date'),
+    )
+
+    def __repr__(self):
+        return f"<StockInvestorFlow(ticker={self.ticker}, trade_date={self.trade_date})>"
+
+
 class StockHierarchicalScore(Base):
     """계층형(시장→Sector→Theme→종목) 최종 순위 스냅샷 (Phase 5-16)
 
@@ -514,6 +549,7 @@ __all__ = [
     'StockPriceHistory',
     'StockHierarchicalScore',
     'TradePosition',
+    'StockInvestorFlow',
     'get_database_url',
     'create_session',
     'create_tables',
