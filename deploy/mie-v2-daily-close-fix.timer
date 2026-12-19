@@ -1,0 +1,12 @@
+[Unit]
+Description=MIE V2.0 - 일봉 공식 종가 보정 (평일 20:50 KST, 2026-12-19 신규 - 밤 분석 중지로 22:00 일봉 보정이 사라져 분리)
+
+[Timer]
+# 20:30 시장 수급, 20:40 종목별 수급 수집 다음. 지난 거래일 행만 공식 값으로 덮어쓰고 오늘 행(15:41 공식 종가)은 건드리지 않는다.
+OnCalendar=Mon..Fri *-*-* 20:50:00 Asia/Seoul
+# 놓친 실행은 따라잡는다 - 지난 거래일만 다루므로 늦게 돌아도 애프터마켓 임시 값이 섞이지 않는다.
+Persistent=true
+Unit=mie-v2-daily-close-fix.service
+
+[Install]
+WantedBy=timers.target

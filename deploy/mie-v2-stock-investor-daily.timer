@@ -1,0 +1,11 @@
+[Unit]
+Description=MIE V2.0 - 종목별 투자자 순매수 일일 수집 (평일 20:40 KST, 2026-12-19 신규 - 밤 분석 중지로 분리)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 20:40:00 Asia/Seoul
+# 놓친 실행은 따라잡는다 - 매번 최근 30거래일을 다시 받으므로 늦어도 손해가 없고, 장중이면 코드가 스스로 건너뛴다.
+Persistent=true
+Unit=mie-v2-stock-investor-daily.service
+
+[Install]
+WantedBy=timers.target

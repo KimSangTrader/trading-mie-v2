@@ -1,0 +1,14 @@
+[Unit]
+Description=MIE V2.0 - 종목별 투자자 순매수 일일 수집 (stock_investor_flow, FHPTJ04160001 최근 30거래일)
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/mie-v2
+ExecStart=/opt/mie-v2/venv/bin/python -m market_intelligence.collectors.stock_investor_daily_collector
+StandardOutput=append:/var/log/mie-v2/stock_investor_daily.log
+StandardError=append:/var/log/mie-v2/stock_investor_daily.log
+Environment="PATH=/opt/mie-v2/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+TimeoutStartSec=3600

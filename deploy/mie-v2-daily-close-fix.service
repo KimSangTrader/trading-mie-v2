@@ -1,0 +1,14 @@
+[Unit]
+Description=MIE V2.0 - 일봉 공식 종가 보정 (최근 5거래일, 오늘 제외 - 15:41 수집 누락/실패 메움)
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/mie-v2
+ExecStart=/opt/mie-v2/venv/bin/python -m market_intelligence.collectors.daily_close_collector --backfill 5
+StandardOutput=append:/var/log/mie-v2/daily_close.log
+StandardError=append:/var/log/mie-v2/daily_close.log
+Environment="PATH=/opt/mie-v2/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+TimeoutStartSec=3600
