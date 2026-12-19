@@ -1,0 +1,14 @@
+[Unit]
+Description=MIE V2.0 - 대형 저변동 후보군(C5) 모의 운용 (주문 없음, data/state/paper_c5)
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/mie-v2
+ExecStart=/opt/mie-v2/venv/bin/python -m market_intelligence.paper.run
+StandardOutput=append:/var/log/mie-v2/paper.log
+StandardError=append:/var/log/mie-v2/paper.log
+Environment="PATH=/opt/mie-v2/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+TimeoutStartSec=1800

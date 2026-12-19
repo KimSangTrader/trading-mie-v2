@@ -1,0 +1,11 @@
+[Unit]
+Description=MIE V2.0 - C5 모의 운용 (평일 21:15 KST, 2026-12-19 신규 - 15:41 일봉, 20:40 수급, 20:50 일봉 보정 이후)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 21:15:00 Asia/Seoul
+# 놓친 실행은 따라잡는다 - 마지막 처리일 다음 거래일부터 하루씩 이어서 처리하므로 늦어도 결과가 같다.
+Persistent=true
+Unit=mie-v2-paper.service
+
+[Install]
+WantedBy=timers.target
